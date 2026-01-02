@@ -1,0 +1,3 @@
+pyTelegramBotAPI==4.15.3
+yt-dlp==2024.11.30
+requests==2.31.0
