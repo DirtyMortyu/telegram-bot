@@ -1,4 +1,5 @@
 import telebot
+from telebot.types import InputMediaPhoto, InputMediaVideo
 import yt_dlp
 import requests
 import re
@@ -36,6 +37,16 @@ def is_tiktok_url(url):
         r'https?://(www\.)?tiktok\.com/.+',
         r'https?://vm\.tiktok\.com/.+',
         r'https?://vt\.tiktok\.com/.+',
+    ]
+    for pattern in patterns:
+        if re.match(pattern, url, re.IGNORECASE):
+            return True
+    return False
+
+def is_instagram_url(url):
+    patterns = [
+        r'https?://(www\.)?instagram\.com/(p|reel|tv)/.+',
+        r'https?://(www\.)?instagram\.com/stories/.+',
     ]
     for pattern in patterns:
         if re.match(pattern, url, re.IGNORECASE):
@@ -344,48 +355,25 @@ def fix_video_9_16(input_path, output_path):
                 
                 print(f"Размеры: {width}x{height}, соотношение: {current_ratio:.3f}")
                 
-                # Если соотношение близкое к 9:16, не меняем
-                if abs(current_ratio - target_ratio) < 0.1:
-                    print("Соотношение близкое к 9:16, пропускаем обработку")
+                # Если соотношение уже нормальное (вертикальное), просто копируем
+                if 0.5 <= current_ratio <= 0.7:  # Между 8:16 и 12:16
+                    print("Видео уже вертикальное, пропускаем обработку")
                     shutil.copy2(input_path, output_path)
                     return True
                 
-                # Определяем фильтр для вертикального видео
-                if current_ratio > target_ratio:  # Горизонтальное видео
-                    # Обрезаем по бокам
-                    new_width = int(height * target_ratio)
-                    crop_filter = f"crop={new_width}:{height}:(in_w-{new_width})/2:0"
-                else:  # Уже вертикальное, но не идеально
-                    # Масштабируем до 1080x1920 (стандарт для вертикального)
-                    scale_filter = "scale=-2:1920"
-                    
-                    # Применяем масштабирование
-                    ffmpeg_cmd = [
-                        'ffmpeg',
-                        '-i', input_path,
-                        '-vf', scale_filter,
-                        '-c:v', 'libx264',
-                        '-preset', 'fast',
-                        '-crf', '23',
-                        '-c:a', 'aac',
-                        '-b:a', '128k',
-                        '-y',
-                        output_path
-                    ]
-                    
-                    result = subprocess.run(ffmpeg_cmd, capture_output=True, text=True, timeout=30)
-                    if result.returncode == 0:
-                        return True
-                    else:
-                        print(f"Ошибка масштабирования: {result.stderr[:200]}")
-                        shutil.copy2(input_path, output_path)
-                        return True
+                # Масштабируем видео до формата 9:16 с чёрными полосами (без обрезки)
+                # Стандартный размер: 1080 ширина, 1920 высота для 9:16
+                target_width = 1080
+                target_height = 1920
                 
-                # Применяем обрезку
+                # Масштабируем видео так, чтобы оно полностью поместилось и добавляем чёрные полосы
+                scale_filter = f"scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,pad={target_width}:{target_height}:(ow-iw)/2:(oh-ih)/2:black"
+                
+                # Применяем фильтр с масштабированием и добавлением чёрных полос
                 ffmpeg_cmd = [
                     'ffmpeg',
                     '-i', input_path,
-                    '-vf', crop_filter,
+                    '-vf', scale_filter,
                     '-c:v', 'libx264',
                     '-preset', 'fast',
                     '-crf', '23',
@@ -395,14 +383,17 @@ def fix_video_9_16(input_path, output_path):
                     output_path
                 ]
                 
-                print(f"Обрезаем видео до формата 9:16...")
-                result = subprocess.run(ffmpeg_cmd, capture_output=True, text=True, timeout=30)
+                print(f"Обрабатываем видео в формат 9:16 со чёрными полосами...")
+                result = subprocess.run(ffmpeg_cmd, capture_output=True, text=True, timeout=60)
                 
                 if result.returncode == 0:
                     print("✅ Видео успешно обработано в формат 9:16")
                     return True
                 else:
-                    print(f"Ошибка обрезки: {result.stderr[:200]}")
+                    print(f"Ошибка обработки: {result.stderr[:200]}")
+                    # Если FFmpeg ошибся, просто копируем оригинал
+                    shutil.copy2(input_path, output_path)
+                    return True
         
         # Если что-то пошло не так, просто копируем
         shutil.copy2(input_path, output_path)
@@ -416,8 +407,8 @@ def fix_video_9_16(input_path, output_path):
         except:
             return False
 
-def download_tiktok_video(url):
-    """Скачивание TikTok"""
+def download_tiktok_media(url):
+    """Скачивание TikTok (видео, фото или карусель)"""
     try:
         # Пробуем через API
         api_url = f"https://www.tikwm.com/api/?url={url}&hd=1"
@@ -431,38 +422,220 @@ def download_tiktok_video(url):
         if response.status_code == 200:
             data = response.json()
             if data.get('code') == 0:
-                video_data = data['data']
-                video_url = video_data.get('hdplay') or video_data.get('play')
+                media_data = data['data']
+                temp_dir = tempfile.mkdtemp()
                 
-                if video_url:
-                    # Скачиваем видео
-                    video_response = requests.get(video_url, headers=headers, timeout=30)
-                    
-                    if video_response.status_code == 200:
-                        # Сохраняем временный файл
-                        temp_dir = tempfile.mkdtemp()
-                        original_file = os.path.join(temp_dir, "tiktok.mp4")
-                        
-                        with open(original_file, 'wb') as f:
-                            f.write(video_response.content)
-                        
-                        # Обрабатываем в формат 9:16
-                        final_file = os.path.join(temp_dir, "tiktok_final.mp4")
-                        fix_video_9_16(original_file, final_file)
-                        
+                # Функция для скачивания с повторами
+                def download_file(file_url, filename, max_attempts=3):
+                    """Скачивает файл с несколькими попытками"""
+                    for attempt in range(max_attempts):
+                        try:
+                            response = requests.get(
+                                file_url,
+                                headers=headers,
+                                timeout=20
+                            )
+                            if response.status_code == 200:
+                                with open(filename, 'wb') as f:
+                                    f.write(response.content)
+                                return filename
+                        except requests.exceptions.Timeout:
+                            if attempt < max_attempts - 1:
+                                print(f"⏱️ Таймаут при скачивании ({attempt + 1}/{max_attempts}), повторяем...")
+                                time.sleep(2)
+                                continue
+                        except Exception as e:
+                            if attempt < max_attempts - 1:
+                                print(f"⚠️ Ошибка скачивания ({attempt + 1}/{max_attempts}): {str(e)[:50]}")
+                                time.sleep(2)
+                                continue
+                    return None
+                
+                # Получаем информацию об авторе
+                author_data = media_data.get('author')
+                if isinstance(author_data, dict):
+                    author_name = author_data.get('nickname', 'Unknown')
+                else:
+                    author_name = str(author_data) if author_data else 'Unknown'
+                
+                def download_music(mdata):
+                    """Скачивает музыку без блокировки основной операции"""
+                    try:
+                        music_url = None
+                        music_title = 'Audio'
+                        music_author = 'Unknown'
+
+                        # Вариант 1: music_info — объект с play/title/author
+                        music_info = mdata.get('music_info')
+                        if isinstance(music_info, dict):
+                            music_url = music_info.get('play')
+                            music_title = music_info.get('title', 'Audio')
+                            music_author = music_info.get('author', 'Unknown')
+
+                        # Вариант 2: music — прямая строка-URL
+                        if not music_url:
+                            raw = mdata.get('music')
+                            if isinstance(raw, str) and raw.startswith('http'):
+                                music_url = raw
+
+                        # Вариант 3: music — объект (старый формат) с playUrl
+                        if not music_url:
+                            raw = mdata.get('music')
+                            if isinstance(raw, dict):
+                                music_url = raw.get('playUrl') or raw.get('play')
+                                music_title = raw.get('title', music_title)
+
+                        if not music_url:
+                            return None, music_title, music_author
+
+                        audio_temp_file = os.path.join(temp_dir, "audio.mp3")
+                        print("🎵 Скачиваю музыку TikTok...")
+                        resp = requests.get(music_url, headers=headers, timeout=15)
+                        if resp.status_code == 200:
+                            with open(audio_temp_file, 'wb') as af:
+                                af.write(resp.content)
+                            return audio_temp_file, music_title, music_author
+                    except Exception as e:
+                        print(f"⚠️ Музыка недоступна: {str(e)[:60]}")
+                    return None, 'Audio', 'Unknown'
+
+                # Проверяем тип контента
+                # 1. Сначала фото/карусель — у фото-постов тоже есть 'play' (слайдшоу), проверяем первыми
+                # API возвращает 'images' (массив URL-строк) или 'imageList' (массив объектов)
+                image_list = media_data.get('images') or media_data.get('imageList')
+                if image_list and isinstance(image_list, list) and len(image_list) > 0:
+                    print(f"📸 Скачиваю {len(image_list)} фото TikTok...")
+                    photos = []
+
+                    for idx, image_data in enumerate(image_list):
+                        if isinstance(image_data, dict):
+                            image_url = (image_data.get('imageURL') or
+                                         image_data.get('imageURI') or
+                                         image_data.get('imageFullHD') or
+                                         image_data.get('url'))
+                        elif isinstance(image_data, str):
+                            image_url = image_data
+                        else:
+                            image_url = None
+
+                        if image_url:
+                            img_file = os.path.join(temp_dir, f"photo_{idx}.jpg")
+                            print(f"  📷 Фото {idx + 1}/{len(image_list)}...")
+                            if download_file(image_url, img_file, max_attempts=3):
+                                photos.append(img_file)
+
+                    if photos:
+                        audio_file, music_title, music_author = download_music(media_data)
                         return {
                             'success': True,
-                            'filename': final_file if os.path.exists(final_file) else original_file,
-                            'title': video_data.get('title', 'TikTok Video'),
-                            'author': video_data.get('author', {}).get('nickname', 'Unknown'),
+                            'type': 'photos',
+                            'filenames': photos,
+                            'count': len(photos),
+                            'title': media_data.get('title', 'TikTok Photos'),
+                            'author': author_name,
+                            'audio_file': audio_file,
+                            'music_title': music_title,
+                            'music_author': music_author,
                             'temp_dir': temp_dir
                         }
+                    else:
+                        return {'success': False, 'error': 'Не удалось скачать фотографии'}
+
+                # 2. Видео
+                video_url = media_data.get('hdplay') or media_data.get('play')
+                if video_url:
+                    print("📹 Скачиваю видео TikTok...")
+                    original_file = os.path.join(temp_dir, "tiktok.mp4")
+
+                    if download_file(video_url, original_file, max_attempts=3):
+                        final_file = os.path.join(temp_dir, "tiktok_final.mp4")
+                        fix_video_9_16(original_file, final_file)
+                        audio_file, music_title, music_author = download_music(media_data)
+                        return {
+                            'success': True,
+                            'type': 'video',
+                            'filename': final_file if os.path.exists(final_file) else original_file,
+                            'title': media_data.get('title', 'TikTok Video'),
+                            'author': author_name,
+                            'audio_file': audio_file,
+                            'music_title': music_title,
+                            'music_author': music_author,
+                            'temp_dir': temp_dir
+                        }
+                    else:
+                        return {'success': False, 'error': 'Не удалось скачать видео после 3 попыток'}
+
+                return {'success': False, 'error': 'Контент не поддерживается'}
         
         # Если API не сработал, используем простой метод
         return download_video_simple(url)
         
     except Exception as e:
         return {'success': False, 'error': f"TikTok: {str(e)}"}
+
+def download_tiktok_video(url):
+    """Скачивание TikTok (обратная совместимость)"""
+    return download_tiktok_media(url)
+
+def download_instagram_media(url):
+    """Скачивание Instagram (фото, видео, карусель)"""
+    try:
+        temp_dir = tempfile.mkdtemp()
+
+        ydl_opts = {
+            'quiet': True,
+            'no_warnings': True,
+            'socket_timeout': 30,
+            'retries': 3,
+            'no_check_certificate': True,
+            'outtmpl': os.path.join(temp_dir, '%(autonumber)s.%(ext)s'),
+            'http_headers': {
+                'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15',
+            }
+        }
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            title = info.get('title', 'Instagram')
+
+        all_files = sorted([
+            os.path.join(temp_dir, f)
+            for f in os.listdir(temp_dir)
+            if os.path.isfile(os.path.join(temp_dir, f))
+        ])
+
+        if not all_files:
+            return {'success': False, 'error': 'Файлы не найдены'}
+
+        photo_exts = {'.jpg', '.jpeg', '.png', '.webp'}
+
+        if len(all_files) == 1:
+            filepath = all_files[0]
+            ext = os.path.splitext(filepath)[1].lower()
+            media_type = 'photo' if ext in photo_exts else 'video'
+            return {
+                'success': True,
+                'type': media_type,
+                'filename': filepath,
+                'title': title,
+                'temp_dir': temp_dir
+            }
+        else:
+            file_types = []
+            for f in all_files:
+                ext = os.path.splitext(f)[1].lower()
+                file_types.append('photo' if ext in photo_exts else 'video')
+            return {
+                'success': True,
+                'type': 'carousel',
+                'filenames': all_files,
+                'file_types': file_types,
+                'title': title,
+                'temp_dir': temp_dir
+            }
+
+    except Exception as e:
+        return {'success': False, 'error': f"Instagram: {str(e)[:100]}"}
 
 def cleanup_temp_files(temp_dir):
     """Очистка временных файлов"""
@@ -480,22 +653,22 @@ def start_command(message):
         return
     
     welcome = f"""
-🎬 *БОТ ДЛЯ ВЕРТИКАЛЬНЫХ ВИДЕО*
+🎬 *БОТ ДЛЯ СКАЧИВАНИЯ МЕДИА*
 
-✅ *Формат 9:16 для:*
-• YouTube Shorts
-• TikTok видео
+✅ *Поддерживаемые платформы:*
+• YouTube / YouTube Shorts
+• TikTok (видео, фото, карусель)
+• Instagram (фото, видео, reels, карусель)
 
 ⚡ *Особенности:*
 • Быстрое скачивание (30 сек таймаут)
 • Автоматические повторы при ошибках
-• Форматирование в 9:16
+• Форматирование в 9:16 для вертикальных видео
 
-📱 *Отправьте ссылку на видео!*
+📱 *Отправьте ссылку — бот скачает всё сам!*
 
 ⏱ *Таймаут:* 30 секунд
 🔄 *Повторы:* 3 раза
-🎯 *Формат:* 9:16 (вертикальное)
 """
     
     bot.send_message(message.chat.id, welcome, parse_mode="Markdown")
@@ -579,37 +752,103 @@ def handle_tiktok(message):
         return
     
     url = message.text.strip()
-    status = bot.reply_to(message, "🎵 *Скачиваю TikTok...*\n_Формат: 9:16 (вертикальное)_", parse_mode="Markdown")
+    status = bot.reply_to(message, "🎵 *Скачиваю TikTok...*\n_Определяю тип контента..._", parse_mode="Markdown")
     
     try:
-        result = download_tiktok_video(url)
+        result = download_tiktok_media(url)
         
         if result['success']:
-            # Проверяем размер файла
-            file_size = os.path.getsize(result['filename'])
-            file_size_mb = file_size / (1024 * 1024)
-            
-            if file_size_mb > 50:
-                bot.edit_message_text(
-                    f"⚠️ Видео слишком большое ({file_size_mb:.1f} MB)\n"
-                    "TikTok видео может быть большим.",
-                    message.chat.id,
-                    status.message_id
-                )
-            else:
-                # Отправляем видео
-                with open(result['filename'], 'rb') as f:
-                    bot.send_video(
-                        message.chat.id,
-                        f,
-                        caption=f"✅ TikTok видео (9:16)\n📹 {result['title']}",
-                        supports_streaming=True,
-                        timeout=180
-                    )
+            # === ВИДЕО ===
+            if result['type'] == 'video':
+                file_size = os.path.getsize(result['filename'])
+                file_size_mb = file_size / (1024 * 1024)
                 
-                # Удаляем статус
-                bot.delete_message(message.chat.id, status.message_id)
+                if file_size_mb > 50:
+                    bot.edit_message_text(
+                        f"⚠️ Видео слишком большое ({file_size_mb:.1f} MB)\n"
+                        "TikTok видео может быть большим.",
+                        message.chat.id,
+                        status.message_id
+                    )
+                else:
+                    caption = f"✅ TikTok видео (9:16)\n📹 {result['title']}"
+                    
+                    # Отправляем видео
+                    with open(result['filename'], 'rb') as f:
+                        bot.send_video(
+                            message.chat.id,
+                            f,
+                            caption=caption,
+                            supports_streaming=True,
+                            timeout=180
+                        )
+                    
+                    # Отправляем аудио если есть
+                    if result.get('audio_file') and os.path.exists(result['audio_file']):
+                        try:
+                            with open(result['audio_file'], 'rb') as f:
+                                bot.send_audio(
+                                    message.chat.id,
+                                    f,
+                                    title=result.get('music_title', 'TikTok Audio'),
+                                    performer=result.get('music_author') or result.get('author', 'Unknown'),
+                                    timeout=60
+                                )
+                        except Exception as e:
+                            print(f"⚠️ Не удалось отправить аудио: {e}")
+                    
+                    # Удаляем статус
+                    try:
+                        bot.delete_message(message.chat.id, status.message_id)
+                    except:
+                        pass
             
+            # === ФОТОГРАФИИ/КАРУСЕЛЬ ===
+            elif result['type'] == 'photos':
+                photos_count = result['count']
+                caption_text = f"✅ TikTok фотографии ({photos_count})\n📸 {result['title']}"
+                
+                # Если одна фото
+                if photos_count == 1:
+                    with open(result['filenames'][0], 'rb') as f:
+                        bot.send_photo(
+                            message.chat.id,
+                            f,
+                            caption=caption_text,
+                            timeout=60
+                        )
+                else:
+                    # Если несколько фото - отправляем альбомами по 10 (лимит Telegram)
+                    valid_files = [f for f in result['filenames'] if os.path.exists(f)]
+                    chunk_size = 10
+                    for chunk_start in range(0, len(valid_files), chunk_size):
+                        chunk = valid_files[chunk_start:chunk_start + chunk_size]
+                        media_group = []
+                        for idx, photo_file in enumerate(chunk):
+                            caption = caption_text if (chunk_start == 0 and idx == 0) else None
+                            media_group.append(InputMediaPhoto(open(photo_file, 'rb'), caption=caption))
+                        bot.send_media_group(message.chat.id, media_group, timeout=180)
+                
+                # Отправляем аудио если есть
+                if result.get('audio_file') and os.path.exists(result['audio_file']):
+                    try:
+                        with open(result['audio_file'], 'rb') as f:
+                            bot.send_audio(
+                                message.chat.id,
+                                f,
+                                title=result.get('music_title', 'TikTok Audio'),
+                                performer=result.get('music_author') or result.get('author', 'Unknown'),
+                                timeout=60
+                            )
+                    except Exception as e:
+                        print(f"⚠️ Не удалось отправить аудио: {e}")
+
+                # Удаляем статус
+                try:
+                    bot.delete_message(message.chat.id, status.message_id)
+                except:
+                    pass
+
             # Очищаем временные файлы
             cleanup_temp_files(result.get('temp_dir', ''))
             
@@ -628,17 +867,90 @@ def handle_tiktok(message):
             status.message_id
         )
 
+# === ОБРАБОТКА INSTAGRAM ===
+@bot.message_handler(func=lambda msg: is_instagram_url(msg.text.strip()))
+def handle_instagram(message):
+    if not has_access(message.from_user.id):
+        return
+
+    url = message.text.strip()
+    status = bot.reply_to(message, "📸 *Скачиваю Instagram...*\n_Определяю тип контента..._", parse_mode="Markdown")
+
+    try:
+        result = download_instagram_media(url)
+
+        if result['success']:
+            media_type = result['type']
+
+            if media_type == 'video':
+                caption = f"✅ Instagram видео\n📹 {result['title']}"
+                with open(result['filename'], 'rb') as f:
+                    bot.send_video(message.chat.id, f, caption=caption, supports_streaming=True, timeout=180)
+
+            elif media_type == 'photo':
+                caption = f"✅ Instagram фото\n📸 {result['title']}"
+                with open(result['filename'], 'rb') as f:
+                    bot.send_photo(message.chat.id, f, caption=caption, timeout=60)
+
+            elif media_type == 'carousel':
+                filenames = result['filenames']
+                file_types = result['file_types']
+                caption_text = f"✅ Instagram карусель ({len(filenames)})\n📸 {result['title']}"
+
+                if len(filenames) == 1:
+                    if file_types[0] == 'photo':
+                        with open(filenames[0], 'rb') as f:
+                            bot.send_photo(message.chat.id, f, caption=caption_text, timeout=60)
+                    else:
+                        with open(filenames[0], 'rb') as f:
+                            bot.send_video(message.chat.id, f, caption=caption_text, supports_streaming=True, timeout=180)
+                else:
+                    media_group = []
+                    for idx, (filename, ftype) in enumerate(zip(filenames, file_types)):
+                        if os.path.exists(filename):
+                            caption = caption_text if idx == 0 else None
+                            if ftype == 'photo':
+                                media_group.append(InputMediaPhoto(open(filename, 'rb'), caption=caption))
+                            else:
+                                media_group.append(InputMediaVideo(open(filename, 'rb'), caption=caption))
+                    if media_group:
+                        bot.send_media_group(message.chat.id, media_group, timeout=180)
+
+            try:
+                bot.delete_message(message.chat.id, status.message_id)
+            except:
+                pass
+
+            cleanup_temp_files(result.get('temp_dir', ''))
+
+        else:
+            bot.edit_message_text(
+                f"❌ *Ошибка Instagram:*\n{result['error']}",
+                message.chat.id,
+                status.message_id,
+                parse_mode="Markdown"
+            )
+
+    except Exception as e:
+        bot.edit_message_text(
+            f"❌ *Ошибка:* {str(e)[:100]}",
+            message.chat.id,
+            status.message_id
+        )
+
 # === УНИВЕРСАЛЬНЫЙ ОБРАБОТЧИК ===
-@bot.message_handler(func=lambda msg: 'youtube.com' in msg.text or 'youtu.be' in msg.text or 'tiktok.com' in msg.text)
+@bot.message_handler(func=lambda msg: 'youtube.com' in msg.text or 'youtu.be' in msg.text or 'tiktok.com' in msg.text or 'instagram.com' in msg.text)
 def universal_handler(message):
     """Универсальный обработчик для быстрого теста"""
     if not has_access(message.from_user.id):
         return
-    
+
     url = message.text.strip()
-    
+
     if 'tiktok' in url.lower():
         handle_tiktok(message)
+    elif 'instagram' in url.lower():
+        handle_instagram(message)
     else:
         handle_youtube(message)
 
