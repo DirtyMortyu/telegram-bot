@@ -9,18 +9,35 @@ import time
 from datetime import datetime
 import tempfile
 import shutil
+import json
 
 # === НАСТРОЙКИ ===
 BOT_TOKEN = "7420217302:AAGHDlfWQS7Lc_tXUqbPRaD-4crIxVadjjQ"
 OWNER_ID = "913074425"
-FRIEND_ID = "2074307964"
 
-ALLOWED_USERS = [OWNER_ID, FRIEND_ID]
+ACCESS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "access.json")
+
+def load_access():
+    if os.path.exists(ACCESS_FILE):
+        try:
+            with open(ACCESS_FILE, 'r') as f:
+                data = json.load(f)
+                return set(str(x) for x in data.get("users", [])), set(str(x) for x in data.get("groups", []))
+        except Exception:
+            pass
+    return {"913074425", "2074307964"}, set()
+
+def save_access(users, groups):
+    with open(ACCESS_FILE, 'w') as f:
+        json.dump({"users": list(users), "groups": list(groups)}, f, indent=2)
+
+ALLOWED_USERS, ALLOWED_GROUPS = load_access()
+
 bot = telebot.TeleBot(BOT_TOKEN)
 
-# === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===91.222.238.6u.eNJpz,u^1?z4
-def has_access(user_id):
-    return str(user_id) in ALLOWED_USERS
+# === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===
+def has_access(user_id, chat_id=None):
+    return str(user_id) in ALLOWED_USERS or (chat_id and str(chat_id) in ALLOWED_GROUPS)
 
 def is_youtube_url(url):
     patterns = [
@@ -167,7 +184,7 @@ def download_youtube_via_api(url):
 
 
     """Обработка YouTube (ПЕРЕПИСАННАЯ как TikTok)"""
-    if not has_access(message.from_user.id):
+    if not has_access(message.from_user.id, message.chat.id):
         return
     
     url = message.text.strip()
@@ -645,10 +662,103 @@ def cleanup_temp_files(temp_dir):
     except:
         pass
 
+# === УПРАВЛЕНИЕ ДОСТУПОМ (только владелец) ===
+def is_owner(user_id):
+    return str(user_id) == OWNER_ID
+
+@bot.message_handler(commands=['adduser'])
+def cmd_adduser(message):
+    if not is_owner(message.from_user.id):
+        bot.reply_to(message, "🚫 Только владелец может управлять доступом")
+        return
+    parts = message.text.strip().split()
+    if len(parts) != 2:
+        bot.reply_to(message, "Использование: /adduser <user_id>")
+        return
+    uid = parts[1]
+    ALLOWED_USERS.add(uid)
+    save_access(ALLOWED_USERS, ALLOWED_GROUPS)
+    bot.reply_to(message, f"✅ Пользователь `{uid}` добавлен", parse_mode="Markdown")
+
+@bot.message_handler(commands=['removeuser'])
+def cmd_removeuser(message):
+    if not is_owner(message.from_user.id):
+        bot.reply_to(message, "🚫 Только владелец может управлять доступом")
+        return
+    parts = message.text.strip().split()
+    if len(parts) != 2:
+        bot.reply_to(message, "Использование: /removeuser <user_id>")
+        return
+    uid = parts[1]
+    if uid == OWNER_ID:
+        bot.reply_to(message, "❌ Нельзя удалить владельца")
+        return
+    if uid in ALLOWED_USERS:
+        ALLOWED_USERS.discard(uid)
+        save_access(ALLOWED_USERS, ALLOWED_GROUPS)
+        bot.reply_to(message, f"✅ Пользователь `{uid}` удалён", parse_mode="Markdown")
+    else:
+        bot.reply_to(message, f"⚠️ Пользователь `{uid}` не найден", parse_mode="Markdown")
+
+@bot.message_handler(commands=['addgroup'])
+def cmd_addgroup(message):
+    if not is_owner(message.from_user.id):
+        bot.reply_to(message, "🚫 Только владелец может управлять доступом")
+        return
+    parts = message.text.strip().split()
+    if len(parts) == 2:
+        gid = parts[1]
+    elif message.chat.type in ('group', 'supergroup'):
+        gid = str(message.chat.id)
+    else:
+        bot.reply_to(message, "Использование: /addgroup <group_id> или отправь команду в нужной группе")
+        return
+    ALLOWED_GROUPS.add(gid)
+    save_access(ALLOWED_USERS, ALLOWED_GROUPS)
+    bot.reply_to(message, f"✅ Группа `{gid}` добавлена", parse_mode="Markdown")
+
+@bot.message_handler(commands=['removegroup'])
+def cmd_removegroup(message):
+    if not is_owner(message.from_user.id):
+        bot.reply_to(message, "🚫 Только владелец может управлять доступом")
+        return
+    parts = message.text.strip().split()
+    if len(parts) == 2:
+        gid = parts[1]
+    elif message.chat.type in ('group', 'supergroup'):
+        gid = str(message.chat.id)
+    else:
+        bot.reply_to(message, "Использование: /removegroup <group_id> или отправь команду в нужной группе")
+        return
+    if gid in ALLOWED_GROUPS:
+        ALLOWED_GROUPS.discard(gid)
+        save_access(ALLOWED_USERS, ALLOWED_GROUPS)
+        bot.reply_to(message, f"✅ Группа `{gid}` удалена", parse_mode="Markdown")
+    else:
+        bot.reply_to(message, f"⚠️ Группа `{gid}` не найдена", parse_mode="Markdown")
+
+@bot.message_handler(commands=['listaccess'])
+def cmd_listaccess(message):
+    if not is_owner(message.from_user.id):
+        bot.reply_to(message, "🚫 Только владелец может смотреть список доступа")
+        return
+    users_str = "\n".join(f"  • `{u}`" for u in sorted(ALLOWED_USERS)) or "  (пусто)"
+    groups_str = "\n".join(f"  • `{g}`" for g in sorted(ALLOWED_GROUPS)) or "  (пусто)"
+    text = f"*Разрешённые пользователи:*\n{users_str}\n\n*Разрешённые группы:*\n{groups_str}"
+    bot.reply_to(message, text, parse_mode="Markdown")
+
+@bot.message_handler(commands=['myid'])
+def cmd_myid(message):
+    bot.reply_to(
+        message,
+        f"👤 Твой ID: `{message.from_user.id}`\n💬 ID чата: `{message.chat.id}`",
+        parse_mode="Markdown"
+    )
+
 # === КОМАНДЫ БОТА ===
 @bot.message_handler(commands=['start'])
 def start_command(message):
-    if not has_access(message.from_user.id):
+    if not has_access(message.from_user.id, message.chat.id):
         bot.reply_to(message, "🚫 Нет доступа")
         return
     
@@ -676,7 +786,7 @@ def start_command(message):
 # === ОБРАБОТКА YOUTUBE ===
 @bot.message_handler(func=lambda msg: is_youtube_url(msg.text.strip()))
 def handle_youtube(message):
-    if not has_access(message.from_user.id):
+    if not has_access(message.from_user.id, message.chat.id):
         return
     
     url = message.text.strip()
@@ -748,7 +858,7 @@ def handle_youtube(message):
 # === ОБРАБОТКА TIKTOK ===
 @bot.message_handler(func=lambda msg: is_tiktok_url(msg.text.strip()))
 def handle_tiktok(message):
-    if not has_access(message.from_user.id):
+    if not has_access(message.from_user.id, message.chat.id):
         return
     
     url = message.text.strip()
@@ -870,7 +980,7 @@ def handle_tiktok(message):
 # === ОБРАБОТКА INSTAGRAM ===
 @bot.message_handler(func=lambda msg: is_instagram_url(msg.text.strip()))
 def handle_instagram(message):
-    if not has_access(message.from_user.id):
+    if not has_access(message.from_user.id, message.chat.id):
         return
 
     url = message.text.strip()
@@ -942,7 +1052,7 @@ def handle_instagram(message):
 @bot.message_handler(func=lambda msg: 'youtube.com' in msg.text or 'youtu.be' in msg.text or 'tiktok.com' in msg.text or 'instagram.com' in msg.text)
 def universal_handler(message):
     """Универсальный обработчик для быстрого теста"""
-    if not has_access(message.from_user.id):
+    if not has_access(message.from_user.id, message.chat.id):
         return
 
     url = message.text.strip()
@@ -964,7 +1074,7 @@ if __name__ == "__main__":
     print("• TikTok видео")
     print("="*60)
     print(f"👑 Владелец: {OWNER_ID}")
-    print(f"👥 Друг: {FRIEND_ID}")
+    print(f"👥 Разрешённые пользователи: {', '.join(ALLOWED_USERS)}")
     print("="*60)
     print("⚡ Настройки:")
     print("• Таймаут: 30 секунд")
