@@ -10,6 +10,7 @@ from datetime import datetime
 import tempfile
 import shutil
 import json
+from telebot import apihelper
 
 # === НАСТРОЙКИ ===
 BOT_TOKEN = "7420217302:AAGHDlfWQS7Lc_tXUqbPRaD-4crIxVadjjQ"
@@ -33,6 +34,9 @@ def save_access(users, groups):
 
 ALLOWED_USERS, ALLOWED_GROUPS = load_access()
 
+
+
+apihelper.proxy = {'https': 'socks5h://127.0.0.1:10808'}
 bot = telebot.TeleBot(BOT_TOKEN)
 
 # === ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ===
